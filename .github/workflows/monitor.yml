@@ -1,0 +1,57 @@
+name: Production monitoring
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+    inputs:
+      test_alert:
+        description: 'Send an explicitly marked test to Telegram and platform email'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: lampacrm-production-monitor
+  cancel-in-progress: false
+jobs:
+  monitor:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-slim
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        if: inputs.test_alert != true
+        with:
+          path: .monitor-state
+          key: lampa-monitor-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: lampa-monitor-v1-
+      - name: Check production and notify
+        env:
+          MONITOR_HOST: ${{ secrets.MONITOR_HOST }}
+          MONITOR_SSH_TARGET: ${{ secrets.MONITOR_SSH_TARGET }}
+          MONITOR_EMAIL_TO: ${{ secrets.MONITOR_EMAIL_TO }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          MONITOR_SMTP_JSON: ${{ secrets.MONITOR_SMTP_JSON }}
+          SSH_KEY: ${{ secrets.MONITOR_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.MONITOR_KNOWN_HOSTS }}
+          TEST_ALERT: ${{ inputs.test_alert }}
+        run: |
+          set -euo pipefail
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -rf "$ssh_dir"' EXIT
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/key"
+          printf '%s\n' "$KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          export MONITOR_SSH_KEY_FILE="$ssh_dir/key"
+          export MONITOR_KNOWN_HOSTS_FILE="$ssh_dir/known_hosts"
+          export MONITOR_CODE_UPDATED_AT="$(git log -1 --format=%ct)"
+          args=()
+          if [ "$TEST_ALERT" = true ]; then args+=(--test-alert); fi
+          python3 scripts/monitoring/monitor.py "${args[@]}"
+      - uses: actions/cache/save@v4
+        if: always() && inputs.test_alert != true
+        with:
+          path: .monitor-state
+          key: lampa-monitor-v1-${{ github.run_id }}-${{ github.run_attempt }}
